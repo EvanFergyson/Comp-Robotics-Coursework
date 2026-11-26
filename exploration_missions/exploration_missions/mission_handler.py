@@ -42,8 +42,7 @@ class MissionHandler(rclpy.node.Node):
 
         self.n_waypoints = self.declare_parameter("n_waypoints", 20).value
 
-        # bounds of the environment in the map frame (origin = where the robot spawned)
-        # TODO: replace with the house bounds measured with map_bounds.py
+        # bounds of the environment in the map frame
         x_min = float(self.declare_parameter("x_min", -4.2, any_type).value)
         x_max = float(self.declare_parameter("x_max", 9.9, any_type).value)
         y_min = float(self.declare_parameter("y_min", -6.0, any_type).value)

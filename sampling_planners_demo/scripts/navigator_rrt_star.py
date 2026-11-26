@@ -83,6 +83,10 @@ class Navigator(rclpy.node.Node):
             .string_value
         )
 
+        self.online = (
+            self.declare_parameter("online", False).get_parameter_value().bool_value
+        )
+
         #! Start and goal nodes for the query
         self.start = None
         self.goal = None
@@ -92,14 +96,6 @@ class Navigator(rclpy.node.Node):
 
         # object to perform collision checking
         self.collision_checker = None
-
-        # Added by Evan Fergyson
-        self.online = (
-            self.declare_parameter("online", False).get_parameter_value().bool_value
-        )
-        self.solution_path = (
-            None  # last path sent to path_follower, re-checked in online mode
-        )
 
         # ========================================
 
@@ -169,9 +165,19 @@ class Navigator(rclpy.node.Node):
         # shows in RViz the tree of the planner while it grows
         self.search_visualizer = SearchVisualizer(self)
 
-        # Added by Evan Fergyson
-        if self.online:
-            self.replan_timer = self.create_timer(1.0, self.replan_callback)
+        # ! ADDITIONAL ONLINE PLANNING FLAGS
+        # set a solution path attribute to be checked throughout the whole code
+        self.solution_path = None
+
+        # ===============================================================================
+        # ! Timer
+        # ===============================================================================
+        # Create a timer for periodically execute the method move_callback()
+        timer_frequency = 60  # Hz
+        self.timer_period = 1 / timer_frequency  # seconds
+        self.timer = self.create_timer(self.timer_period, self.planning_callback)
+
+        self.get_logger().info("Starting online robot navigation")
 
     # =======================================
     #! CALLBACKS
@@ -186,6 +192,11 @@ class Navigator(rclpy.node.Node):
             otherwise False
         """
         self.is_goal_reached = goal_reached.data
+
+        # if goal is reached, planning attributes are restarted
+        if self.is_goal_reached:
+            self.goal = None
+            self.solution_path = None
 
     def robot_moving_callback(self, robot_moving: Bool):
         """Robot moving callback
@@ -239,23 +250,27 @@ class Navigator(rclpy.node.Node):
             otherwise False
         """
 
-        # # tell controller to stop the robot
-        # if self.is_robot_moving:
-        #     self.cancel_goal()
-
         # tell controller to stop the robot
-        # Added by Evan Fergyson: path_follower never publishes /robot_is_moving,
-        # so the robot is always stopped before planning towards a new goal
-        self.cancel_goal()
+        if self.is_robot_moving:
+            self.cancel_goal()
 
         # set some flags and variables
         self.goal = pose_msg.pose
         self.is_goal_cancelled = False
         self.is_goal_reached = False
 
+        # when a new query is received, attributes
+        # are restarted so that the planner generates a new plan
+        self.solution_path = None
+
+        stop_motion_msg = Bool()
+        stop_motion_msg.data = True
+        self.stop_motion_pub.publish(stop_motion_msg)
+
         self.get_logger().info("Received new goal")
         self.goal_pub.publish(pose_msg)  # communicate the goal to controller
-        return self.planning_callback()  # start running path planning routine
+        # planning callback not run per query message anymore
+        # return self.planning_callback()  # start running path planning routine
 
     def map_callback(self, map_msg: OccupancyGrid):
         """Obtain map used for the planning callback
@@ -273,9 +288,6 @@ class Navigator(rclpy.node.Node):
         Main planning function where the whole process is carried,
         definition of the start and goal, map and solving of the query"""
 
-        # Added by Evan Fergyson
-        self.solution_path = None
-
         #! 1. Define start and goal states as nodes
         # the start is the robot pose, so the query cannot be solved until the
         # map -> base_link transform has been received at least once
@@ -284,6 +296,11 @@ class Navigator(rclpy.node.Node):
                 "Robot pose is not available yet, ignoring planning query"
             )
             return False
+
+        # check if there is not a goal set yet since this
+        # function runs periodically
+        if self.goal is None:
+            return
 
         start = Node.from_tf(self.robot_position, self.robot_orientation)
         goal = Node.from_pose(self.goal)
@@ -297,12 +314,18 @@ class Navigator(rclpy.node.Node):
             self.map, self.robot_radius, self.max_planning_bounds
         )
 
+        # if at some point the goal is under collision
+        # then the robot must stop and wait for a new query
+        # goal to be available or received
+        if not self.collision_checker.is_node_free(goal):
+            stop_motion_msg = Bool()
+            stop_motion_msg.data = True
+            self.stop_motion_pub.publish(stop_motion_msg)
+            self.solution_path = None
+            self.goal = None
+            return
+
         #! 4. Check if Start and Goal states are valid
-        # Added by Evan Fergyson: the robot can stop next to a wall that was only
-        # just mapped, which puts its own position "in collision". Plan from the
-        # closest free spot instead, so the robot first moves away from the wall
-        if not self.collision_checker.is_node_free(start):
-            start = self.nearest_free_node(start)
 
         if (
             not start
@@ -314,9 +337,50 @@ class Navigator(rclpy.node.Node):
             self.get_logger().warning(
                 "Goal can't be reached, either start or goal are in collision"
             )
-            # Clearing path from RViz for visualization purposes
-            self.path_pub.publish(self.nodes_to_path_msg([]))
+            # if there is not a solution path being followed and
+            # the start or goal are in collision, just robot does not
+            # do anything
+            if self.solution_path is None:
+                # Clearing path from RViz for visualization purposes
+                self.path_pub.publish(self.nodes_to_path_msg([]))
             return False
+
+        # if a solution path exists, and is being followed
+        # check if it is in collision
+        if self.solution_path is not None:
+
+            # check if solution path actually have nodes and online
+            # navigation is expected
+            if len(self.solution_path) > 0 and not self.online:
+                return
+
+            # check if the solution path is collision
+            collision_number = len(
+                self.collision_checker.is_path_free(self.solution_path)
+            )
+            self.get_logger().warning(
+                f"NUMBER OF NODES IN COLLISION: {collision_number}",
+                throttle_duration_sec=2.0,
+            )
+
+            # if solution path is in collision, stop the robot and
+            # the loop will continue to plan
+            if len(self.collision_checker.is_path_free(self.solution_path)) > 0:
+                stop_motion_msg = Bool()
+                stop_motion_msg.data = True
+                self.stop_motion_pub.publish(stop_motion_msg)
+                self.get_logger().warning(
+                    "PATH IN COLLISION",
+                    throttle_duration_sec=2.0,
+                )
+            else:
+                # if the previous solution is not in collision
+                # the loop can stop with return and no need to plan
+                self.get_logger().warning(
+                    "REUSING PAST PATH",
+                    throttle_duration_sec=2.0,
+                )
+                return
 
         #! 5. Define planner
 
@@ -342,18 +406,14 @@ class Navigator(rclpy.node.Node):
             path_length = planner.get_path_length()  # show path length
             self.get_logger().info(f"Path length: {path_length} meters")
 
-            solution_path = planner.get_solution_path()  # obtain solution path
+            self.solution_path = planner.get_solution_path()  # obtain solution path
             self.get_logger().info("Solution path found")
             if self.use_path_smoother:  # smooth the path if option enabled
-                solution_path = self.smooth_path(solution_path)
+                self.solution_path = self.smooth_path(self.solution_path)
             # turn the solution path into a ROS2 message
-            path_msg = self.nodes_to_path_msg(solution_path)
+            path_msg = self.nodes_to_path_msg(self.solution_path)
 
-            # #! 7. Send path to controller
-            # self.path_pub.publish(path_msg)
-
-            # Added by Evan Fergyson: kept so online mode can re-check it
-            self.solution_path = solution_path
+            #! 7. Send path to controller
             self.path_pub.publish(path_msg)
 
             return True
@@ -362,56 +422,6 @@ class Navigator(rclpy.node.Node):
         # Clearing path from RViz for visualization purposes
         self.path_pub.publish(self.nodes_to_path_msg([]))
         return False
-
-    # Added by Evan Fergyson
-    def replan_callback(self):
-        """Online mode (W6 extra exercise): if newly mapped obstacles now block the
-        current path, stop the robot and plan again from where it is."""
-        if self.solution_path is None or self.is_goal_reached:
-            return
-        # only check the part of the path still ahead of the robot
-        robot = Node.from_tf(self.robot_position, self.robot_orientation)
-        nearest = min(
-            range(len(self.solution_path)),
-            key=lambda i: self.solution_path[i].calculate_distance(robot),
-        )
-        checker = CollisionChecker(
-            self.map, self.robot_radius, self.max_planning_bounds
-        )
-        blocked = checker.is_path_free(
-            self.solution_path[nearest:]
-        )  # blocked nodes, [] if still free
-        if blocked:
-            self.stop_motion_pub.publish(
-                Bool(data=True)
-            )  # as navigator_dstar_lite.py does
-            self.planning_callback()
-
-    # Added by Evan Fergyson
-    def nearest_free_node(self, node: Node, max_cells: int = 3):
-        """Nearest free node
-
-        Searches the cells around a node, closest first, for a collision-free one
-
-        Args:
-            node (Node): node that is in collision
-            max_cells (int): how many cells away from the node to search
-
-        Returns:
-            (Node): closest collision-free node, or None if there is none
-        """
-        res = self.map.info.resolution
-        offsets = [
-            (dx, dy)
-            for dx in range(-max_cells, max_cells + 1)
-            for dy in range(-max_cells, max_cells + 1)
-        ]
-        offsets.sort(key=lambda o: o[0] ** 2 + o[1] ** 2)  # closest first
-        for dx, dy in offsets:
-            candidate = Node(node._x + dx * res, node._y + dy * res, node.theta)
-            if self.collision_checker.is_node_free(candidate):
-                return candidate
-        return None
 
     def smooth_path(self, path: list, window: int = 4) -> list:
         """Smooth path

@@ -33,6 +33,12 @@ def generate_launch_description():
         description="Show in RViz how the planner searches the grid.",
     )
 
+    declare_online = DeclareLaunchArgument(
+        "online",
+        default_value="false",
+        description="Makes the planner work in an online manner by replanning.",
+    )
+
     # ===========================================
     # ! NODES
     # ===========================================
@@ -43,7 +49,10 @@ def generate_launch_description():
         output="screen",
         parameters=[
             grid_planners_demo_dir + "/config/astar_params.yaml",
-            {"show_search": LaunchConfiguration("show_search")},
+            {
+                "show_search": LaunchConfiguration("show_search"),
+                "online": LaunchConfiguration("online"),
+            },
         ],
     )
 
@@ -52,7 +61,7 @@ def generate_launch_description():
         executable="path_follower",
         name="path_follower_node",
         output="screen",
-        # parameters=[{"linear_velocity": 0.1, "angular_velocity": 0.6}],
+        parameters=[{"linear_velocity": 0.15, "angular_velocity": 1.5}],
     )
 
     # ===========================================
@@ -64,6 +73,7 @@ def generate_launch_description():
     # ! ADDING ARGUMENTS
     # ===========================================
     ld.add_action(declare_show_search)
+    ld.add_action(declare_online)
 
     # ===========================================
     # ! ADDING NODES

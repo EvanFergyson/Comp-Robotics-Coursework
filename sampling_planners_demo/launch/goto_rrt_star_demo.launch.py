@@ -34,11 +34,10 @@ def generate_launch_description():
         description="Show in RViz how the planner grows its tree.",
     )
 
-    # Added by Evan Fergyson
     declare_online = DeclareLaunchArgument(
         "online",
         default_value="false",
-        description="Replan as new obstacles are mapped.",
+        description="Makes the planner work in an online manner by replanning.",
     )
 
     # ===========================================
@@ -63,7 +62,7 @@ def generate_launch_description():
         executable="path_follower",
         name="path_follower_node",
         output="screen",
-        parameters=[{"linear_velocity": 0.2, "angular_velocity": 1.0}],
+        parameters=[{"linear_velocity": 0.1, "angular_velocity": 0.6}],
         condition=IfCondition(LaunchConfiguration("enable_move", default=True)),
     )
 

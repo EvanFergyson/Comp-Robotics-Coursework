@@ -298,6 +298,9 @@ class Navigator(rclpy.node.Node):
             self.stop_motion_pub.publish(stop_motion_msg)
             self.solution_path = None
             self.goal = None
+
+            # Added by Evan Fergyson
+            self.path_pub.publish(self.nodes_to_path_msg([]))
             return
 
         #! 4. Check if Start and Goal states are collision free
@@ -317,6 +320,9 @@ class Navigator(rclpy.node.Node):
             if self.solution_path is None:
                 # Clearing path from RViz for visualization purposes
                 self.path_pub.publish(self.nodes_to_path_msg([]))
+
+                # Added by Evan Fergyson
+                self.goal = None
             return False
 
         # if a solution path exists, and is being followed
@@ -390,6 +396,10 @@ class Navigator(rclpy.node.Node):
         self.get_logger().warning("No path found")
         # Clearing path from RViz for visualization purposes
         self.path_pub.publish(self.nodes_to_path_msg([]))
+
+        # Added by Evan Fergyson
+        self.goal = None
+
         return False
 
     def smooth_path(self, path: list, window: int = 4) -> list:

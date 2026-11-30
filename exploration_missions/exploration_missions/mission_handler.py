@@ -56,26 +56,46 @@ class MissionHandler(rclpy.node.Node):
         # file name of the saved map, the date and time are appended to it
         self.map_path = self.declare_parameter("map_path", "~/exploration_map").value
 
+        # rectangles inside the bounds that are outside the house, e.g. the courtyard
+        # between the two wings, given as a flat list [x_min, x_max, y_min, y_max, ...]
+        zones = self.declare_parameter(
+            "exclude_zones", [-2.4, 7.7, -6.0, -1.0, -4.2, -2.3, -6.0, -4.9], any_type
+        ).value
+        zones = [float(v) for v in zones]
+        self.exclude_zones = [zones[i : i + 4] for i in range(0, len(zones), 4)]
+
         # ===============================================================================
         # ! Mission state
         # ===============================================================================
 
-        # one random waypoint per grid cell, so the points cover the whole house
-        cols = max(
-            1, round(math.sqrt(self.n_waypoints * (x_max - x_min) / (y_max - y_min)))
-        )
-        rows = math.ceil(self.n_waypoints / cols)
-        cell_w, cell_h = (x_max - x_min) / cols, (y_max - y_min) / rows
-        cells = random.sample(
-            [(c, r) for c in range(cols) for r in range(rows)], self.n_waypoints
-        )
-        self.waypoints = [
-            (
-                x_min + (c + random.random()) * cell_w,
-                y_min + (r + random.random()) * cell_h,
-            )
-            for c, r in cells
-        ]
+        # one random waypoint per grid cell, leaving out cells outside the house; the
+        # grid is made finer until there are enough allowed cells for n_waypoints
+        k = self.n_waypoints
+        while True:
+            cols = max(1, round(math.sqrt(k * (x_max - x_min) / (y_max - y_min))))
+            rows = math.ceil(k / cols)
+            cell_w, cell_h = (x_max - x_min) / cols, (y_max - y_min) / rows
+            cells = [
+                (c, r)
+                for c in range(cols)
+                for r in range(rows)
+                if not self.is_excluded(
+                    x_min + (c + 0.5) * cell_w, y_min + (r + 0.5) * cell_h
+                )
+            ]
+            if len(cells) >= self.n_waypoints or k > 100 * self.n_waypoints:
+                break
+            k += 1
+
+        self.waypoints = []
+        for c, r in random.sample(cells, min(self.n_waypoints, len(cells))):
+            # a cell can be partly excluded, so draw again until the point is allowed
+            while True:
+                x = x_min + (c + random.random()) * cell_w
+                y = y_min + (r + random.random()) * cell_h
+                if not self.is_excluded(x, y):
+                    break
+            self.waypoints.append((x, y))
 
         self.robot_xy = (
             0.0,
@@ -163,6 +183,21 @@ class MissionHandler(rclpy.node.Node):
     # =======================================
     #! MISSION
     # =======================================
+
+    def is_excluded(self, x: float, y: float) -> bool:
+        """Is excluded
+
+        Args:
+            x (float): x coordinate in the map frame
+            y (float): y coordinate in the map frame
+
+        Returns:
+            bool: True if the point is inside one of the exclusion zones
+        """
+        return any(
+            x0 <= x <= x1 and y0 <= y <= y1 for x0, x1, y0, y1 in self.exclude_zones
+        )
+
     def send_next_waypoint(self):
         """Send next waypoint
 

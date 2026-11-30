@@ -65,6 +65,8 @@ public:
     void odomCallback(const nav_msgs::msg::Odometry::SharedPtr odom_msg);
     //! Callback for getting the 2D navigation goal
     void queryGoalCallback(const geometry_msgs::msg::PoseStamped::SharedPtr nav_goal_msg);
+    //! Callback to receive from controller when goal has been reached
+    void goalReachedCallback(const std_msgs::msg::Bool::SharedPtr goal_reached_msg);
     //! Procedure to visualize the resulting path
     void visualizeRRT(og::PathGeometric &geopath);
 
@@ -72,6 +74,7 @@ private:
     // ROS2
     rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_sub_;
     rclcpp::Subscription<geometry_msgs::msg::PoseStamped>::SharedPtr nav_goal_sub_;
+    rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr goal_reached_sub_; // subscriber initialised
     rclcpp::Publisher<visualization_msgs::msg::Marker>::SharedPtr solution_path_rviz_pub_;
     rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr solution_path_pub_;
     rclcpp::Publisher<geometry_msgs::msg::PoseStamped>::SharedPtr goal_pub_;
@@ -85,7 +88,7 @@ private:
     // OMPL planner
     og::SimpleSetupPtr simple_setup_;
     double timer_period_, solving_time_, goal_tolerance_, yaw_goal_tolerance_, robot_base_radius_;
-    bool odom_available_, goal_available_, visualize_tree_;
+    bool odom_available_, goal_available_, visualize_tree_, goal_reached_, online_, has_plan_; // additional flags used
     std::vector<double> planning_bounds_x_, planning_bounds_y_, start_state_, goal_map_frame_, goal_odom_frame_;
     double goal_radius_;
     std::string planner_name_, odometry_topic_, query_goal_topic_, solution_path_topic_, world_frame_, octomap_service_;
@@ -127,6 +130,7 @@ PlannFramework::PlannFramework()
     this->declare_parameter<bool>("visualize_tree", false);
     this->declare_parameter<double>("robot_base_radius", 0.5);
     this->declare_parameter<std::string>("octomap_service", "/octomap_full");
+    this->declare_parameter<bool>("online", false); // online parameter declared
 
     this->get_parameter("world_frame", world_frame_);
     this->get_parameter("planning_bounds_x", planning_bounds_x_);
@@ -144,9 +148,11 @@ PlannFramework::PlannFramework()
     this->get_parameter("visualize_tree", visualize_tree_);
     this->get_parameter("robot_base_radius", robot_base_radius_);
     this->get_parameter("octomap_service", octomap_service_);
+    this->get_parameter("online", online_);
 
     goal_radius_ = goal_tolerance_;
     goal_available_ = false;
+    has_plan_ = false; // has_plan_ initialised
 
     //=======================================================================
     // ! Subscribers
@@ -157,6 +163,8 @@ PlannFramework::PlannFramework()
 
     // 2D Nav Goal
     nav_goal_sub_ = this->create_subscription<geometry_msgs::msg::PoseStamped>(query_goal_topic_, 10, std::bind(&PlannFramework::queryGoalCallback, this, std::placeholders::_1));
+    // goal reached subscriber registered
+    goal_reached_sub_ = this->create_subscription<std_msgs::msg::Bool>("/goal_reached", 10, std::bind(&PlannFramework::goalReachedCallback, this, std::placeholders::_1));
 
     //=======================================================================
     // ! Publishers
@@ -222,6 +230,17 @@ void PlannFramework::odomCallback(const nav_msgs::msg::Odometry::SharedPtr odom_
     }
 }
 
+//! Goal reached callback
+/*!
+ * Callback for getting goal reached boolean
+ */
+void PlannFramework::goalReachedCallback(const std_msgs::msg::Bool::SharedPtr goal_reached_msg)
+{
+    goal_reached_ = goal_reached_msg->data;
+    has_plan_ = false;
+    solution_path_states_.clear();
+}
+
 //! Navigation goal callback.
 /*!
  * Callback for getting the 2D navigation goal
@@ -265,7 +284,16 @@ void PlannFramework::queryGoalCallback(const geometry_msgs::msg::PoseStamped::Sh
     goal_odom_frame_[1] = goal_point_odom_frame.y();
     goal_odom_frame_[2] = goal_map_frame_[2] - yaw;
 
+    // if a new query arrives, stop robot until new solution
+    // is found and then the robot would move again
+    std_msgs::msg::Bool stop_motion_msg;
+    stop_motion_msg.data = true;
+    stop_motion_pub_->publish(stop_motion_msg);
+
     solution_path_states_.clear();
+    // additional flags related
+    has_plan_ = false;
+    goal_reached_ = false;
     goal_available_ = true;
 
     goal_pub_->publish(*nav_goal_msg);
@@ -284,7 +312,23 @@ void PlannFramework::run()
     {
         if (goal_available_)
         {
-            planningCallback();
+            // if goal has not been reached
+            // but there is a previous plan and online
+            // is enabled, the planningCallback function goes on
+            if (!goal_reached_)
+            {
+                // only check if it is required to check
+                // continuously to plan either if online is set
+                // or if there is not a plan
+                if (online_ || !has_plan_)
+                    planningCallback();
+            }
+        }
+        else
+        {
+            // else clear the previous paths and reset the variables
+            solution_path_states_.clear();
+            goal_reached_ = false;
             goal_available_ = false;
         }
 
@@ -453,6 +497,62 @@ void PlannFramework::planningCallback()
         new OmFclStateValidityCheckerR2(simple_setup_->getSpaceInformation(),
                                         planning_bounds_x_, planning_bounds_y_, robot_base_radius_, octomap_msg));
 
+    si->setStateValidityChecker(om_stat_val_check);
+    si->setup();
+
+    // define a replan flag to tell if it is required to replan
+    bool replan_flag = false;
+
+    // if the goal is in collision, the path is not possible
+    // therefore reset variables and return
+    if (!om_stat_val_check->isValid(goal->as<ob::RealVectorStateSpace::StateType>()))
+    {
+        solution_path_states_.clear();
+        goal_reached_ = false;
+        goal_available_ = false;
+        return;
+    }
+
+    // if there is not a previous solution path
+    // it is required to plan or replan
+    if (solution_path_states_.size() == 0)
+    {
+        replan_flag = true;
+    }
+
+    // check motion in between nodes
+    // if a motion is in collision
+    // robot is stopped and the replan flag is set to true
+    if (solution_path_states_.size() > 1)
+    {
+        for (int i = 0; i < solution_path_states_.size() - 1; i++)
+        {
+            if (!si->checkMotion(solution_path_states_[i]->as<ob::RealVectorStateSpace::StateType>(),
+                                 solution_path_states_[i + 1]->as<ob::RealVectorStateSpace::StateType>()))
+            {
+                // if (!om_stat_val_check->isValid(solution_path_states_[i]->as<ob::RealVectorStateSpace::StateType>()))
+                // {
+                std_msgs::msg::Bool stop_motion_msg;
+                stop_motion_msg.data = true;
+                stop_motion_pub_->publish(stop_motion_msg);
+                replan_flag = true;
+            }
+        }
+    }
+
+    // if there is no previous plan
+    // set replan flag to true
+    // separated from solution_path_states
+    // to be able to receive new queries
+    if (!has_plan_)
+    {
+        replan_flag = true;
+    }
+
+    // if planning is not required, return
+    if (!replan_flag)
+        return;
+
     // ! 4. set optimization objective
     //=======================================================================
     // Set optimization objective
@@ -567,6 +667,8 @@ void PlannFramework::planningCallback()
             //========================
             // SAVE THE PATH
             // =======================
+            // there is plan, so set to true
+            has_plan_ = true;
             solution_path_states_.clear();
             for (int i = 0; i < path_states.size(); i++)
             {

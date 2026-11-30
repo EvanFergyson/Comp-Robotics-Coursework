@@ -62,7 +62,7 @@ def generate_launch_description():
         executable="path_follower",
         name="path_follower_node",
         output="screen",
-        parameters=[{"linear_velocity": 0.2, "angular_velocity": 1.5}],
+        parameters=[{"linear_velocity": 0.1, "angular_velocity": 0.6}],
         condition=IfCondition(LaunchConfiguration("enable_move", default=True)),
     )
 

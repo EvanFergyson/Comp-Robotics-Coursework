@@ -193,20 +193,10 @@ class Navigator(rclpy.node.Node):
         """
         self.is_goal_reached = goal_reached.data
 
-        # # if goal is reached, planning attributes are restarted
-        # if self.is_goal_reached:
-        #     self.goal = None
-        #     self.solution_path = None
-
-        # Added by Evan Fergyson
-        if self.goal is not None and self.robot_position is not None:
-            robot = Node.from_tf(self.robot_position, self.robot_orientation)
-            goal = Node.from_pose(self.goal)
-            if robot.calculate_distance(goal) > self.goal_tolerance + 0.3:
-                self.is_goal_reached = (
-                    False  # this message belongs to the previous goal
-                )
-                return
+        # if goal is reached, planning attributes are restarted
+        if self.is_goal_reached:
+            self.goal = None
+            self.solution_path = None
 
     def robot_moving_callback(self, robot_moving: Bool):
         """Robot moving callback
@@ -333,9 +323,6 @@ class Navigator(rclpy.node.Node):
             self.stop_motion_pub.publish(stop_motion_msg)
             self.solution_path = None
             self.goal = None
-
-            # Added by Evan Fergyson
-            self.path_pub.publish(self.nodes_to_path_msg([]))
             return
 
         #! 4. Check if Start and Goal states are valid
@@ -354,9 +341,6 @@ class Navigator(rclpy.node.Node):
             # the start or goal are in collision, just robot does not
             # do anything
             if self.solution_path is None:
-                # Added by Evan Fergyson
-                self.goal = None
-
                 # Clearing path from RViz for visualization purposes
                 self.path_pub.publish(self.nodes_to_path_msg([]))
             return False
@@ -437,10 +421,6 @@ class Navigator(rclpy.node.Node):
         self.get_logger().warning("No path found")
         # Clearing path from RViz for visualization purposes
         self.path_pub.publish(self.nodes_to_path_msg([]))
-
-        # Added by Evan Fergyson
-        self.goal = None
-
         return False
 
     def smooth_path(self, path: list, window: int = 4) -> list:

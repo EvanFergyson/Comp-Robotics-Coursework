@@ -2,7 +2,7 @@ ompl_planning_demo_node:
   ros__parameters:
     # Path planning parameters
     world_frame: map # frame taken as reference
-    planner_name: RRT # RRT, PRM, RRTstar, PRMstar
+    planner_name: RRTstar # RRT, PRM, RRTstar, PRMstar
     planning_bounds_x: [-8.0, 8.0] # [x_min, x_max] bounds in which the algorithm will try to find a solution, values in meters
     planning_bounds_y: [-6.0, 6.0] # [y_min, y_max] bounds in which the algorithm will try to find a solution, values in meters
     start_state: [0.0, 0.0, 0.0] # [X, Y, Yaw] an start state given in case a predefined planning problem wants to be solved

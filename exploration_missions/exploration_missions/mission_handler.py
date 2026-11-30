@@ -1,7 +1,7 @@
 """
 Created on November 19, 2026
 
-@author: TODO (your name and email)
+@author: Evan Fergyson (fergysone@cardiff.ac.uk)
 
 Purpose: Mission handler for an exploration task. Generates random waypoints inside
 the given bounds of the environment, sends them one at a time to the navigator and
@@ -50,7 +50,7 @@ class MissionHandler(rclpy.node.Node):
 
         # seconds before a waypoint the robot is not reaching is skipped
         self.waypoint_timeout = float(
-            self.declare_parameter("waypoint_timeout", 180.0, any_type).value
+            self.declare_parameter("waypoint_timeout", 100.0, any_type).value
         )
 
         # file name of the saved map, the date and time are appended to it
@@ -60,10 +60,21 @@ class MissionHandler(rclpy.node.Node):
         # ! Mission state
         # ===============================================================================
 
-        # random waypoints inside the bounds of the environment
+        # one random waypoint per grid cell, so the points cover the whole house
+        cols = max(
+            1, round(math.sqrt(self.n_waypoints * (x_max - x_min) / (y_max - y_min)))
+        )
+        rows = math.ceil(self.n_waypoints / cols)
+        cell_w, cell_h = (x_max - x_min) / cols, (y_max - y_min) / rows
+        cells = random.sample(
+            [(c, r) for c in range(cols) for r in range(rows)], self.n_waypoints
+        )
         self.waypoints = [
-            (random.uniform(x_min, x_max), random.uniform(y_min, y_max))
-            for _ in range(self.n_waypoints)
+            (
+                x_min + (c + random.random()) * cell_w,
+                y_min + (r + random.random()) * cell_h,
+            )
+            for c, r in cells
         ]
 
         self.robot_xy = (
@@ -170,7 +181,16 @@ class MissionHandler(rclpy.node.Node):
         goal_msg.header.frame_id = "map"
         goal_msg.header.stamp = self.get_clock().now().to_msg()
         goal_msg.pose.position.x, goal_msg.pose.position.y = self.goal
-        goal_msg.pose.orientation.w = 1.0  # yaw of 0
+
+        # face the next closest waypoint on arrival, so the camera maps the next leg
+        if self.waypoints:
+            nxt = min(self.waypoints, key=lambda w: math.dist(w, self.goal))
+            yaw = math.atan2(nxt[1] - self.goal[1], nxt[0] - self.goal[0])
+        else:
+            yaw = 0.0
+        goal_msg.pose.orientation.z = math.sin(yaw / 2)
+        goal_msg.pose.orientation.w = math.cos(yaw / 2)
+
         self.goal_pub.publish(goal_msg)
 
         self.path_received = False

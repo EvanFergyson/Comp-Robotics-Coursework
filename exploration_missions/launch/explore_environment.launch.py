@@ -1,7 +1,7 @@
 """
 Created on November 19, 2026
 
-@author: TODO (your name and email)
+@author: Evan Fergyson (fergysone@cardiff.ac.uk)
 
 Purpose: Launches the mission handler that runs the exploration mission
 """

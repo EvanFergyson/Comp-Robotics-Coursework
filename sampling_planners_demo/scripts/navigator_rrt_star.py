@@ -193,10 +193,20 @@ class Navigator(rclpy.node.Node):
         """
         self.is_goal_reached = goal_reached.data
 
-        # if goal is reached, planning attributes are restarted
-        if self.is_goal_reached:
-            self.goal = None
-            self.solution_path = None
+        # # if goal is reached, planning attributes are restarted
+        # if self.is_goal_reached:
+        #     self.goal = None
+        #     self.solution_path = None
+
+        # Added by Evan Fergyson
+        if self.goal is not None and self.robot_position is not None:
+            robot = Node.from_tf(self.robot_position, self.robot_orientation)
+            goal = Node.from_pose(self.goal)
+            if robot.calculate_distance(goal) > self.goal_tolerance + 0.3:
+                self.is_goal_reached = (
+                    False  # this message belongs to the previous goal
+                )
+                return
 
     def robot_moving_callback(self, robot_moving: Bool):
         """Robot moving callback

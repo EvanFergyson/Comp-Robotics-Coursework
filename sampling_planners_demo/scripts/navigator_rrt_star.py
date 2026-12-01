@@ -191,12 +191,26 @@ class Navigator(rclpy.node.Node):
             goal_reached (std_msgs.msg.Bool): will contain True if the robot reached the goal,
             otherwise False
         """
-        self.is_goal_reached = goal_reached.data
+        if not goal_reached.data:
+            return
+
+        # ! Added by Evan Fergyson: rclpy runs callbacks in subscription order, so when this
+        # message and the next /goal_pose are waiting together, the new goal is stored first
+        # and this old message would then delete it before it is planned
+        if self.goal is not None and self.robot_position is not None:
+            robot = Node.from_tf(self.robot_position, self.robot_orientation)
+            goal = Node.from_pose(self.goal)
+            if robot.calculate_distance(goal) > self.goal_tolerance + 0.3:
+                self.get_logger().warning(
+                    "Ignoring /goal_reached from the previous goal"
+                )
+                return
+
+        self.is_goal_reached = True
 
         # if goal is reached, planning attributes are restarted
-        if self.is_goal_reached:
-            self.goal = None
-            self.solution_path = None
+        self.goal = None
+        self.solution_path = None
 
     def robot_moving_callback(self, robot_moving: Bool):
         """Robot moving callback
@@ -326,6 +340,7 @@ class Navigator(rclpy.node.Node):
 
             # Added by Evan Fergyson
             self.path_pub.publish(self.nodes_to_path_msg([]))
+            self.get_logger().warning("Goal is in collision, skipping it")
 
             return
 

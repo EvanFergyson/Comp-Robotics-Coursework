@@ -17,7 +17,6 @@ import rclpy
 import rclpy.node
 from rcl_interfaces.msg import ParameterDescriptor
 from geometry_msgs.msg import PoseStamped
-from nav_msgs.msg import Path
 from std_msgs.msg import Bool
 from nav_msgs.msg import OccupancyGrid, Path
 
@@ -316,7 +315,7 @@ class MissionHandler(rclpy.node.Node):
         skipped = [(round(x, 2), round(y, 2)) for x, y in self.skipped]
         self.get_logger().info(
             f"Mission complete: {self.reached}/{self.n_waypoints} waypoints reached, "
-            f"{len(skipped)} skipped {skipped}"
+            f"{len(skipped)} skipped {skipped}, "
             f"{len(self.dropped)} dropped"
         )
         if result.returncode == 0:

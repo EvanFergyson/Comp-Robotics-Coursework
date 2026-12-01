@@ -19,6 +19,7 @@ from rcl_interfaces.msg import ParameterDescriptor
 from geometry_msgs.msg import PoseStamped
 from nav_msgs.msg import Path
 from std_msgs.msg import Bool
+from nav_msgs.msg import OccupancyGrid, Path
 
 
 class MissionHandler(rclpy.node.Node):
@@ -37,32 +38,35 @@ class MissionHandler(rclpy.node.Node):
         # ! Parameters
         # ===============================================================================
 
-        # dynamic typing so the bounds can be given as -5 or -5.0
-        any_type = ParameterDescriptor(dynamic_typing=True)
-
         self.n_waypoints = self.declare_parameter("n_waypoints", 20).value
 
         # bounds of the environment in the map frame
-        x_min = float(self.declare_parameter("x_min", -4.2, any_type).value)
-        x_max = float(self.declare_parameter("x_max", 9.9, any_type).value)
-        y_min = float(self.declare_parameter("y_min", -6.0, any_type).value)
-        y_max = float(self.declare_parameter("y_max", 3.9, any_type).value)
-
-        # seconds before a waypoint the robot is not reaching is skipped
-        self.waypoint_timeout = float(
-            self.declare_parameter("waypoint_timeout", 100.0, any_type).value
-        )
-
-        # file name of the saved map, the date and time are appended to it
-        self.map_path = self.declare_parameter("map_path", "~/exploration_map").value
+        x_min = float(self.declare_parameter("x_min", -4.2).value)
+        x_max = float(self.declare_parameter("x_max", 9.9).value)
+        y_min = float(self.declare_parameter("y_min", -6.0).value)
+        y_max = float(self.declare_parameter("y_max", 3.9).value)
 
         # rectangles inside the bounds that are outside the house, e.g. the courtyard
         # between the two wings, given as a flat list [x_min, x_max, y_min, y_max, ...]
         zones = self.declare_parameter(
-            "exclude_zones", [-2.4, 7.7, -6.0, -1.0, -4.2, -2.3, -6.0, -4.9], any_type
+            "exclude_zones", [-2.4, 7.7, -6.0, -1.0, -4.2, -2.3, -6.0, -4.9]
         ).value
         zones = [float(v) for v in zones]
         self.exclude_zones = [zones[i : i + 4] for i in range(0, len(zones), 4)]
+
+        #
+        self.explored_radius = float(
+            self.declare_parameter("explored_radius", 1.0).value
+        )
+        self.explored_ratio = float(self.declare_parameter("explored_ratio", 0.9).value)
+
+        # seconds before a waypoint the robot is not reaching is skipped
+        self.waypoint_timeout = float(
+            self.declare_parameter("waypoint_timeout", 100.0).value
+        )
+
+        # file name of the saved map, the date and time are appended to it
+        self.map_path = self.declare_parameter("map_path", "~/exploration_map").value
 
         # ===============================================================================
         # ! Mission state
@@ -115,6 +119,9 @@ class MissionHandler(rclpy.node.Node):
             f"x [{x_min}, {x_max}], y [{y_min}, {y_max}]"
         )
 
+        self.map = None  # latest gmapping map
+        self.dropped = []  # Waypoints dopeed becuase they're already mapped
+
         # =======================================
         #! PUBLISHERS
         # =======================================
@@ -129,6 +136,9 @@ class MissionHandler(rclpy.node.Node):
 
         # the navigator publishes a path with no poses when it cannot plan to the goal
         self.create_subscription(Path, "/path", self.path_callback, 10)
+
+        # the map publsishes the explored map
+        self.create_subscription(OccupancyGrid, "/map", self.map_callback, 10)
 
         # starts the mission and checks the waypoint timeout
         self.timer = self.create_timer(1.0, self.timer_callback)
@@ -180,6 +190,9 @@ class MissionHandler(rclpy.node.Node):
             self.robot_xy = self.goal
             self.send_next_waypoint()
 
+    def map_callback(self, map_msg: OccupancyGrid):
+        self.map = map_msg
+
     # =======================================
     #! MISSION
     # =======================================
@@ -204,13 +217,19 @@ class MissionHandler(rclpy.node.Node):
         Sends the closest waypoint not yet visited to the navigator, or ends the
         mission if there are none left
         """
-        if not self.waypoints:
-            self.finish_mission()
-            return
 
-        # closest waypoint to the last point the robot reached
-        self.goal = min(self.waypoints, key=lambda w: math.dist(w, self.robot_xy))
-        self.waypoints.remove(self.goal)
+        while True:
+            if not self.waypoints:
+                self.finish_mission()
+                return
+            self.goal = min(self.waypoints, key=lambda w: math.dist(w, self.robot_xy))
+            self.waypoints.remove(self.goal)
+            if not self.is_explored(*self.goal):
+                break
+            self.dropped.append(self.goal)
+            self.get_logger().info(
+                f"Waypoint ({self.goal[0]:.2f}, {self.goal[1]:.2f}) dropped: area already mapped"
+            )
 
         goal_msg = PoseStamped()
         goal_msg.header.frame_id = "map"
@@ -251,6 +270,26 @@ class MissionHandler(rclpy.node.Node):
         self.skipped.append(self.goal)
         self.send_next_waypoint()
 
+    def is_explored(self, x: float, y: float) -> bool:
+        """True if enough cells within explored_radius of (x, y) are known (not -1)."""
+
+        if self.map is None:
+            return False
+        info = self.map.info
+        res, w, h = info.resolution, info.width, info.height
+        ci = int((x - info.origin.position.x) / res)
+        cj = int((y - info.origin.position.y) / res)
+        r = int(self.explored_radius / res)
+        known = total = 0
+        for j in range(cj - r, cj + r + 1):
+            for i in range(ci - r, ci + r + 1):
+                if (i - ci) ** 2 + (j - cj) ** 2 > r * r:
+                    continue  # only cells inside the circle
+                total += 1
+                if 0 <= i < w and 0 <= j < h and self.map.data[j * w + i] != -1:
+                    known += 1  # cells outside the map count as unknown
+        return known / total >= self.explored_ratio
+
     def finish_mission(self):
         """Finish mission
 
@@ -278,6 +317,7 @@ class MissionHandler(rclpy.node.Node):
         self.get_logger().info(
             f"Mission complete: {self.reached}/{self.n_waypoints} waypoints reached, "
             f"{len(skipped)} skipped {skipped}"
+            f"{len(self.dropped)} dropped"
         )
         if result.returncode == 0:
             self.get_logger().info(f"Map saved to {map_name}.pgm and {map_name}.yaml")

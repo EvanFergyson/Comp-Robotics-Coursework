@@ -235,15 +235,6 @@ class MissionHandler(rclpy.node.Node):
         goal_msg.header.stamp = self.get_clock().now().to_msg()
         goal_msg.pose.position.x, goal_msg.pose.position.y = self.goal
 
-        # face the next closest waypoint on arrival, so the camera maps the next leg
-        if self.waypoints:
-            nxt = min(self.waypoints, key=lambda w: math.dist(w, self.goal))
-            yaw = math.atan2(nxt[1] - self.goal[1], nxt[0] - self.goal[0])
-        else:
-            yaw = 0.0
-        goal_msg.pose.orientation.z = math.sin(yaw / 2)
-        goal_msg.pose.orientation.w = math.cos(yaw / 2)
-
         self.goal_pub.publish(goal_msg)
 
         self.path_received = False

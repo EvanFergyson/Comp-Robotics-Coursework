@@ -61,7 +61,7 @@ class MissionHandler(rclpy.node.Node):
 
         # seconds before a waypoint the robot is not reaching is skipped
         self.waypoint_timeout = float(
-            self.declare_parameter("waypoint_timeout", 100.0).value
+            self.declare_parameter("waypoint_timeout", 180.0).value
         )
 
         # file name of the saved map, the date and time are appended to it

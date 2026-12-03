@@ -19,8 +19,8 @@ setup(
     ],
     install_requires=["setuptools"],
     zip_safe=True,
-    maintainer="TODO",
-    maintainer_email="TODO@cardiff.ac.uk",
+    maintainer="Evan Fergyson",
+    maintainer_email="fergysone@cardiff.ac.uk",
     description="Mission handler to explore and map an environment using random waypoints",
     license="Apache-2.0",
     entry_points={

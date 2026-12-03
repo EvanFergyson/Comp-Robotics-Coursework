@@ -53,7 +53,8 @@ class MissionHandler(rclpy.node.Node):
         zones = [float(v) for v in zones]
         self.exclude_zones = [zones[i : i + 4] for i in range(0, len(zones), 4)]
 
-        #
+        # a waypoint is dropped if at least explored_ratio of the /map cells within
+        # explored_radius (m) of it are already known, because visiting it would add little
         self.explored_radius = float(
             self.declare_parameter("explored_radius", 1.0).value
         )
@@ -119,7 +120,7 @@ class MissionHandler(rclpy.node.Node):
         )
 
         self.map = None  # latest gmapping map
-        self.dropped = []  # Waypoints dopeed becuase they're already mapped
+        self.dropped = []  # waypoints dropped because their area is already mapped
 
         # =======================================
         #! PUBLISHERS
@@ -136,7 +137,7 @@ class MissionHandler(rclpy.node.Node):
         # the navigator publishes a path with no poses when it cannot plan to the goal
         self.create_subscription(Path, "/path", self.path_callback, 10)
 
-        # the map publsishes the explored map
+        # gmapping publishes the map built so far, used to check if a waypoint is already explored
         self.create_subscription(OccupancyGrid, "/map", self.map_callback, 10)
 
         # starts the mission and checks the waypoint timeout
@@ -190,6 +191,13 @@ class MissionHandler(rclpy.node.Node):
             self.send_next_waypoint()
 
     def map_callback(self, map_msg: OccupancyGrid):
+        """Map callback
+
+        Stores the latest map from gmapping for the explored check
+
+        Args:
+            map_msg (nav_msgs.msg.OccupancyGrid): occupancy grid, -1 for unknown cells
+        """
         self.map = map_msg
 
     # =======================================
@@ -261,7 +269,18 @@ class MissionHandler(rclpy.node.Node):
         self.send_next_waypoint()
 
     def is_explored(self, x: float, y: float) -> bool:
-        """True if enough cells within explored_radius of (x, y) are known (not -1)."""
+        """Is explored
+
+        Checks the /map cells within explored_radius of a waypoint. Cells outside the
+        map count as unknown
+
+        Args:
+            x (float): x coordinate in the map frame
+            y (float): y coordinate in the map frame
+
+        Returns:
+            bool: True if at least explored_ratio of the cells are known (not -1)
+        """
 
         if self.map is None:
             return False
